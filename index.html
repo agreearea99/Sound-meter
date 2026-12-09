@@ -1,0 +1,810 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="theme-color" content="#0b1120" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-title" content="소음측정기" />
+  <link rel="manifest" href="./manifest.json" />
+  <link rel="icon" type="image/png" href="./icon-192.png" />
+  <link rel="apple-touch-icon" href="./icon-192.png" />
+  <title>스마트 소음측정기 (Sound Level Meter)</title>
+  <script src="https://cdn.tailwindcss.com/3.4.17"></script>
+  <script src="https://unpkg.com/lucide@0.460.0/dist/umd/lucide.min.js"></script>
+  <style>
+    @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap');
+    body {
+      font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Apple SD Gothic Neo', 'Malgun Gothic', sans-serif;
+      background-color: #0b1120;
+      color: #f8fafc;
+    }
+    .tabular-nums {
+      font-variant-numeric: tabular-nums;
+    }
+    /* Custom range slider */
+    input[type="range"] {
+      -webkit-appearance: none;
+      appearance: none;
+      background: #1e293b;
+      height: 6px;
+      border-radius: 999px;
+      outline: none;
+    }
+    input[type="range"]::-webkit-slider-thumb {
+      -webkit-appearance: none;
+      appearance: none;
+      width: 18px;
+      height: 18px;
+      border-radius: 50%;
+      background: #38bdf8;
+      cursor: pointer;
+      border: 2px solid #0f172a;
+      box-shadow: 0 0 0 2px rgba(56, 189, 248, 0.3);
+      transition: transform 0.15s ease;
+    }
+    input[type="range"]::-webkit-slider-thumb:hover {
+      transform: scale(1.15);
+    }
+    .gauge-arc {
+      transition: stroke-dashoffset 0.12s ease-out, stroke 0.25s ease;
+    }
+    .pulse-ring {
+      animation: pulseRing 1.8s cubic-bezier(0.215, 0.61, 0.355, 1) infinite;
+    }
+    @keyframes pulseRing {
+      0% { transform: scale(0.95); opacity: 0.7; }
+      70% { transform: scale(1.12); opacity: 0; }
+      100% { transform: scale(0.95); opacity: 0; }
+    }
+  </style>
+</head>
+<body class="min-h-screen bg-[#0b1120] text-slate-100 antialiased selection:bg-sky-500/30">
+
+  <!-- Toast Banner -->
+  <div id="toast-container" class="fixed top-4 right-4 z-50 flex flex-col gap-2 max-w-sm pointer-events-none"></div>
+
+  <div class="max-w-6xl mx-auto px-4 sm:px-6 py-5 sm:py-7 space-y-5">
+    <!-- Header -->
+    <header class="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-slate-800/80">
+      <div class="flex items-center gap-3">
+        <div class="w-10 h-10 rounded-xl bg-sky-500/15 border border-sky-500/30 flex items-center justify-center text-sky-400">
+          <i data-lucide="audio-waveform" class="w-5 h-5"></i>
+        </div>
+        <div>
+          <h1 class="text-lg sm:text-xl font-bold tracking-tight text-white">스마트 소음측정기</h1>
+          <p class="text-xs text-slate-400">실시간 데시벨(dB) 분석 및 주파수 모니터</p>
+        </div>
+      </div>
+
+      <!-- Mode Badge (Simulation Only) -->
+      <div class="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-sky-500/15 border border-sky-500/30 text-sky-300 text-xs sm:text-sm font-medium">
+        <i data-lucide="sliders" class="w-4 h-4"></i>
+        <span>시뮬레이션</span>
+      </div>
+    </header>
+
+    <!-- Alert Banner (hidden unless threshold exceeded) -->
+    <div id="alert-banner" class="hidden rounded-xl bg-rose-500/15 border border-rose-500/40 px-4 py-3 flex items-center justify-between gap-3">
+      <div class="flex items-center gap-2.5 text-rose-300 text-sm font-medium">
+        <i data-lucide="alert-triangle" class="w-5 h-5 text-rose-400 shrink-0"></i>
+        <span>설정한 소음 경고 기준(<strong id="alert-threshold-text" class="tabular-nums">80</strong> dB)을 초과했습니다!</span>
+      </div>
+      <span class="text-xs px-2 py-0.5 rounded-full bg-rose-500/20 text-rose-300 font-semibold shrink-0">주의</span>
+    </div>
+
+    <!-- Main Grid -->
+    <div class="grid grid-cols-1 lg:grid-cols-12 gap-5">
+      <!-- Left Column: Gauge + Controls -->
+      <section class="lg:col-span-5 bg-slate-900/75 border border-slate-800/90 rounded-2xl p-5 flex flex-col justify-between space-y-5 shadow-xl">
+        <!-- Status Top Row -->
+        <div class="flex items-center justify-between">
+          <div class="flex items-center gap-2">
+            <span id="live-dot" class="w-2.5 h-2.5 rounded-full bg-slate-500"></span>
+            <span id="live-status-label" class="text-xs font-medium text-slate-400">대기 중</span>
+          </div>
+          <span id="db-category-badge" class="text-xs font-semibold px-2.5 py-1 rounded-full bg-emerald-500/15 text-emerald-400 border border-emerald-500/30">
+            쾌적함
+          </span>
+        </div>
+
+        <!-- SVG Radial Gauge -->
+        <div class="relative flex flex-col items-center justify-center py-2">
+          <svg viewBox="0 0 260 210" class="w-full max-w-[280px] overflow-visible">
+            <defs>
+              <linearGradient id="gaugeGrad" x1="0%" y1="100%" x2="100%" y2="0%">
+                <stop offset="0%" stop-color="#10b981" />
+                <stop offset="50%" stop-color="#f59e0b" />
+                <stop offset="100%" stop-color="#ef4444" />
+              </linearGradient>
+            </defs>
+            <!-- Background Track (240 deg arc, radius 96, center 130, 125) -->
+            <path id="gauge-track"
+              d="M 46.86 173 A 96 96 0 1 1 213.14 173"
+              fill="none"
+              stroke="#1e293b"
+              stroke-width="18"
+              stroke-linecap="round" />
+            <!-- Active Value Arc -->
+            <path id="gauge-fill"
+              class="gauge-arc"
+              d="M 46.86 173 A 96 96 0 1 1 213.14 173"
+              fill="none"
+              stroke="#10b981"
+              stroke-width="18"
+              stroke-linecap="round"
+              stroke-dasharray="402.12"
+              stroke-dashoffset="402.12" />
+            <!-- Peak Marker Dot -->
+            <circle id="gauge-peak-dot" cx="46.86" cy="173" r="5" fill="#f43f5e" class="opacity-0 transition-opacity duration-200" />
+          </svg>
+
+          <!-- Center Digital Readout -->
+          <div class="absolute inset-0 flex flex-col items-center justify-center pt-5 pointer-events-none">
+            <div class="flex items-baseline gap-1">
+              <span id="db-value" class="text-5xl sm:text-6xl font-extrabold tracking-tight tabular-nums text-white">42.5</span>
+              <span class="text-lg font-semibold text-slate-400">dB</span>
+            </div>
+            <p id="db-equiv-text" class="mt-1.5 text-xs sm:text-sm text-slate-400 font-medium text-center px-4">
+              조용한 도서관 수준
+            </p>
+          </div>
+        </div>
+
+        <!-- Reset Action Button -->
+        <div>
+          <button id="btn-reset" type="button" class="w-full flex items-center justify-center gap-1.5 py-2.5 px-3 rounded-xl font-medium text-sm bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 transition-colors active:scale-[0.98]">
+            <i data-lucide="rotate-ccw" class="w-4 h-4"></i>
+            <span>통계 초기화</span>
+          </button>
+        </div>
+
+        <!-- Simulation Presets -->
+        <div id="sim-controls" class="pt-3 border-t border-slate-800/80 space-y-2.5">
+          <div class="flex items-center justify-between text-xs">
+            <span class="text-slate-400 font-medium">시뮬레이션 환경 프리셋</span>
+            <span id="sim-target-label" class="text-sky-400 font-semibold tabular-nums">58 dB 목표</span>
+          </div>
+          <div class="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
+            <button type="button" data-sim-db="35" class="sim-preset-btn px-2 py-1.5 rounded-lg text-xs font-medium bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700 transition-colors">도서관 35</button>
+            <button type="button" data-sim-db="58" class="sim-preset-btn px-2 py-1.5 rounded-lg text-xs font-medium bg-sky-500/20 text-sky-300 border border-sky-500/40 transition-colors">대화 58</button>
+            <button type="button" data-sim-db="78" class="sim-preset-btn px-2 py-1.5 rounded-lg text-xs font-medium bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700 transition-colors">도로 78</button>
+            <button type="button" data-sim-db="96" class="sim-preset-btn px-2 py-1.5 rounded-lg text-xs font-medium bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700 transition-colors">공사장 96</button>
+          </div>
+        </div>
+
+        <!-- Min / Avg / Max / Time Stats -->
+        <div class="grid grid-cols-4 gap-2 pt-2 border-t border-slate-800/80">
+          <div class="bg-slate-950/60 rounded-xl p-2.5 text-center border border-slate-800/60">
+            <div class="text-[11px] text-slate-400">최소</div>
+            <div id="stat-min" class="text-sm sm:text-base font-bold tabular-nums text-emerald-400 mt-0.5">--</div>
+          </div>
+          <div class="bg-slate-950/60 rounded-xl p-2.5 text-center border border-slate-800/60">
+            <div class="text-[11px] text-slate-400">평균</div>
+            <div id="stat-avg" class="text-sm sm:text-base font-bold tabular-nums text-sky-400 mt-0.5">--</div>
+          </div>
+          <div class="bg-slate-950/60 rounded-xl p-2.5 text-center border border-slate-800/60">
+            <div class="text-[11px] text-slate-400">최대</div>
+            <div id="stat-max" class="text-sm sm:text-base font-bold tabular-nums text-rose-400 mt-0.5">--</div>
+          </div>
+          <div class="bg-slate-950/60 rounded-xl p-2.5 text-center border border-slate-800/60">
+            <div class="text-[11px] text-slate-400">시간</div>
+            <div id="stat-time" class="text-sm sm:text-base font-bold tabular-nums text-slate-200 mt-0.5">00:00</div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Right Column: Visualizers & Settings -->
+      <section class="lg:col-span-7 flex flex-col gap-5">
+        <!-- Timeline Chart -->
+        <div class="bg-slate-900/75 border border-slate-800/90 rounded-2xl p-5 shadow-xl">
+          <div class="flex items-center justify-between mb-3">
+            <div class="flex items-center gap-2">
+              <i data-lucide="activity" class="w-4 h-4 text-sky-400"></i>
+              <h2 class="text-sm font-semibold text-slate-200">시간별 소음 추이 (최근 60초)</h2>
+            </div>
+            <span class="text-xs text-slate-400 tabular-nums">경고선: <span id="chart-threshold-label" class="text-rose-400 font-medium">80 dB</span></span>
+          </div>
+          <div class="relative h-44 w-full">
+            <canvas id="timeline-canvas" class="w-full h-full block rounded-lg bg-slate-950/60 border border-slate-800/60"></canvas>
+          </div>
+        </div>
+
+        <!-- Frequency Spectrum / Waveform -->
+        <div class="bg-slate-900/75 border border-slate-800/90 rounded-2xl p-5 shadow-xl">
+          <div class="flex items-center justify-between mb-3">
+            <div class="flex items-center gap-2">
+              <i data-lucide="bar-chart-2" class="w-4 h-4 text-emerald-400"></i>
+              <h2 class="text-sm font-semibold text-slate-200">실시간 오디오 시각화</h2>
+            </div>
+            <div class="flex items-center bg-slate-950 p-0.5 rounded-lg border border-slate-800 text-xs">
+              <button id="btn-viz-spectrum" type="button" class="px-2.5 py-1 rounded-md font-medium bg-slate-800 text-white transition-colors">주파수</button>
+              <button id="btn-viz-wave" type="button" class="px-2.5 py-1 rounded-md font-medium text-slate-400 hover:text-white transition-colors">파형</button>
+            </div>
+          </div>
+          <div class="relative h-32 w-full">
+            <canvas id="spectrum-canvas" class="w-full h-full block rounded-lg bg-slate-950/60 border border-slate-800/60"></canvas>
+          </div>
+        </div>
+
+        <!-- Calibration & Settings -->
+        <div class="bg-slate-900/75 border border-slate-800/90 rounded-2xl p-5 shadow-xl grid grid-cols-1 sm:grid-cols-3 gap-4 items-center">
+          <div>
+            <div class="flex justify-between text-xs mb-1.5">
+              <span class="text-slate-400 font-medium">데시벨 보정</span>
+              <span id="cal-val" class="text-sky-400 font-semibold tabular-nums">0 dB</span>
+            </div>
+            <input id="input-cal" type="range" min="-20" max="20" step="1" value="0" class="w-full" />
+          </div>
+          <div>
+            <div class="flex justify-between text-xs mb-1.5">
+              <span class="text-slate-400 font-medium">경고 임계값</span>
+              <span id="thresh-val" class="text-rose-400 font-semibold tabular-nums">80 dB</span>
+            </div>
+            <input id="input-thresh" type="range" min="40" max="110" step="5" value="80" class="w-full" />
+          </div>
+          <div>
+            <div class="text-xs text-slate-400 font-medium mb-1.5">응답 속도</div>
+            <div class="grid grid-cols-2 gap-1.5 bg-slate-950 p-1 rounded-xl border border-slate-800">
+              <button id="btn-resp-fast" type="button" class="py-1 rounded-lg text-xs font-medium bg-sky-500/20 text-sky-300 border border-sky-500/30">Fast</button>
+              <button id="btn-resp-slow" type="button" class="py-1 rounded-lg text-xs font-medium text-slate-400 hover:text-white">Slow</button>
+            </div>
+          </div>
+        </div>
+      </section>
+    </div>
+
+    <!-- Bottom Row: Snapshot Log & Reference Scale -->
+    <div class="grid grid-cols-1 lg:grid-cols-12 gap-5">
+      <!-- Snapshot Log -->
+      <section class="lg:col-span-7 bg-slate-900/75 border border-slate-800/90 rounded-2xl p-5 shadow-xl space-y-3">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <div class="flex items-center gap-2">
+            <i data-lucide="bookmark" class="w-4 h-4 text-amber-400"></i>
+            <h2 class="text-sm font-semibold text-slate-200">측정 스냅샷 기록</h2>
+          </div>
+          <button id="btn-clear-logs" type="button" class="text-xs text-slate-400 hover:text-rose-400 transition-colors">전체 삭제</button>
+        </div>
+
+        <form id="snapshot-form" class="flex gap-2">
+          <input id="snapshot-note" type="text" maxlength="40" placeholder="장소 또는 메모 입력 (예: 거실 창문 열림)" class="flex-1 bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-sm text-white placeholder-slate-500 focus:outline-none focus:border-sky-500" />
+          <button type="submit" class="px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-semibold text-xs sm:text-sm shrink-0 transition-colors flex items-center gap-1.5">
+            <i data-lucide="camera" class="w-4 h-4"></i>
+            <span>현재 값 저장</span>
+          </button>
+        </form>
+
+        <div id="snapshot-list" class="space-y-2 max-h-48 overflow-y-auto pr-1">
+          <div class="text-xs text-slate-500 py-4 text-center">저장된 스냅샷이 없습니다. 측정을 시작한 뒤 현재 값을 저장해 보세요.</div>
+        </div>
+      </section>
+
+      <!-- Reference dB Scale -->
+      <section class="lg:col-span-5 bg-slate-900/75 border border-slate-800/90 rounded-2xl p-5 shadow-xl space-y-3">
+        <div class="flex items-center gap-2">
+          <i data-lucide="info" class="w-4 h-4 text-sky-400"></i>
+          <h2 class="text-sm font-semibold text-slate-200">생활 소음 기준표</h2>
+        </div>
+        <div id="reference-scale" class="space-y-1.5 text-xs">
+          <!-- Populated by JS -->
+        </div>
+      </section>
+    </div>
+  </div>
+
+  <script>
+    document.addEventListener('DOMContentLoaded', () => {
+      if (window.lucide) {
+        lucide.createIcons();
+      }
+
+      // State
+      const state = {
+        isRunning: false,
+        vizType: 'spectrum', // 'spectrum' | 'wave'
+        responseSpeed: 'fast', // 'fast' | 'slow'
+        calibrationOffset: 0,
+        alertThreshold: 80,
+        simTargetDb: 58,
+        currentDb: 58.0,
+        smoothedDb: 58.0,
+        minDb: null,
+        maxDb: null,
+        peakDb: 0,
+        peakTimestamp: 0,
+        sumDb: 0,
+        sampleCount: 0,
+        elapsedSeconds: 0,
+        history: Array(120).fill(58.0),
+        snapshots: [],
+        rafId: null,
+        timerId: null,
+        lastHistoryPush: 0
+      };
+
+      const REFERENCE_LEVELS = [
+        { min: 0, max: 35, label: '20~35 dB', desc: '나뭇잎 스치는 소리, 조용한 침실', color: 'text-emerald-400', badge: '매우 조용함' },
+        { min: 35, max: 55, label: '35~55 dB', desc: '도서관, 조용한 사무실', color: 'text-emerald-400', badge: '쾌적함' },
+        { min: 55, max: 70, label: '55~70 dB', desc: '일상 대화, 카페, 백화점', color: 'text-amber-400', badge: '보통' },
+        { min: 70, max: 85, label: '70~85 dB', desc: '도심 도로, 진공청소기, 지하철', color: 'text-orange-400', badge: '시끄러움' },
+        { min: 85, max: 100, label: '85~100 dB', desc: '공사장 소음, 대형 트럭 (장시간 노출 주의)', color: 'text-rose-400', badge: '청력 주의' },
+        { min: 100, max: 140, label: '100+ dB', desc: '콘서트장, 사이렌, 비행기 이륙', color: 'text-rose-500', badge: '매우 위험' }
+      ];
+
+      // DOM Elements
+      const elDbValue = document.getElementById('db-value');
+      const elDbEquiv = document.getElementById('db-equiv-text');
+      const elBadge = document.getElementById('db-category-badge');
+      const elGaugeFill = document.getElementById('gauge-fill');
+      const elPeakDot = document.getElementById('gauge-peak-dot');
+      const elLiveDot = document.getElementById('live-dot');
+      const elLiveLabel = document.getElementById('live-status-label');
+
+      const elBtnReset = document.getElementById('btn-reset');
+      const elSimTargetLabel = document.getElementById('sim-target-label');
+      const elAlertBanner = document.getElementById('alert-banner');
+      const elAlertThreshText = document.getElementById('alert-threshold-text');
+      const elChartThreshLabel = document.getElementById('chart-threshold-label');
+      const elStatMin = document.getElementById('stat-min');
+      const elStatAvg = document.getElementById('stat-avg');
+      const elStatMax = document.getElementById('stat-max');
+      const elStatTime = document.getElementById('stat-time');
+      const elInputCal = document.getElementById('input-cal');
+      const elCalVal = document.getElementById('cal-val');
+      const elInputThresh = document.getElementById('input-thresh');
+      const elThreshVal = document.getElementById('thresh-val');
+      const elBtnRespFast = document.getElementById('btn-resp-fast');
+      const elBtnRespSlow = document.getElementById('btn-resp-slow');
+      const elBtnVizSpec = document.getElementById('btn-viz-spectrum');
+      const elBtnVizWave = document.getElementById('btn-viz-wave');
+      const elTimelineCanvas = document.getElementById('timeline-canvas');
+      const elSpectrumCanvas = document.getElementById('spectrum-canvas');
+      const elSnapshotForm = document.getElementById('snapshot-form');
+      const elSnapshotNote = document.getElementById('snapshot-note');
+      const elSnapshotList = document.getElementById('snapshot-list');
+      const elBtnClearLogs = document.getElementById('btn-clear-logs');
+      const elRefScale = document.getElementById('reference-scale');
+
+      const ARC_LENGTH = 402.12; // 240 deg * pi/180 * 96
+
+      function showToast(msg, type = 'info') {
+        const container = document.getElementById('toast-container');
+        const toast = document.createElement('div');
+        const colors = type === 'error'
+          ? 'bg-rose-950/95 border-rose-500/50 text-rose-200'
+          : type === 'warn'
+          ? 'bg-amber-950/95 border-amber-500/50 text-amber-200'
+          : 'bg-slate-900/95 border-sky-500/40 text-slate-200';
+        toast.className = `pointer-events-auto px-4 py-3 rounded-xl border text-xs sm:text-sm shadow-lg backdrop-blur transition-all duration-300 ${colors}`;
+        toast.textContent = msg;
+        container.appendChild(toast);
+        setTimeout(() => {
+          toast.style.opacity = '0';
+          setTimeout(() => toast.remove(), 300);
+        }, 3800);
+      }
+
+      function getLevelInfo(db) {
+        for (const lvl of REFERENCE_LEVELS) {
+          if (db < lvl.max) return lvl;
+        }
+        return REFERENCE_LEVELS[REFERENCE_LEVELS.length - 1];
+      }
+
+      function getGaugeColor(db) {
+        if (db < 55) return '#10b981'; // emerald
+        if (db < 70) return '#f59e0b'; // amber
+        if (db < 85) return '#f97316'; // orange
+        return '#ef4444'; // red
+      }
+
+      function formatTime(sec) {
+        const m = String(Math.floor(sec / 60)).padStart(2, '0');
+        const s = String(sec % 60).padStart(2, '0');
+        return `${m}:${s}`;
+      }
+
+      function renderReferenceScale(currentDb) {
+        elRefScale.innerHTML = REFERENCE_LEVELS.map(lvl => {
+          const isActive = currentDb >= lvl.min && currentDb < lvl.max;
+          return `
+            <div class="flex items-center justify-between px-3 py-2 rounded-xl border transition-colors ${
+              isActive
+                ? 'bg-sky-500/15 border-sky-500/40 text-white'
+                : 'bg-slate-950/50 border-slate-800/60 text-slate-400'
+            }">
+              <div class="flex items-center gap-2.5">
+                <span class="font-bold tabular-nums w-16 ${lvl.color}">${lvl.label}</span>
+                <span class="truncate">${lvl.desc}</span>
+              </div>
+              <span class="text-[11px] font-semibold px-2 py-0.5 rounded-full bg-slate-900/80 ${lvl.color} shrink-0">${lvl.badge}</span>
+            </div>
+          `;
+        }).join('');
+      }
+
+      function updateGaugeUI(db) {
+        const clamped = Math.max(20, Math.min(125, db));
+        const pct = (clamped - 20) / (125 - 20);
+        const offset = ARC_LENGTH * (1 - pct);
+        const color = getGaugeColor(clamped);
+
+        elDbValue.textContent = db.toFixed(1);
+        elGaugeFill.style.strokeDashoffset = offset.toFixed(2);
+        elGaugeFill.style.stroke = color;
+
+        // Peak dot position along 240 deg arc (starts at 150 deg, sweeps clockwise 240 deg)
+        if (state.peakDb >= 20) {
+          const peakClamped = Math.max(20, Math.min(125, state.peakDb));
+          const peakPct = (peakClamped - 20) / (125 - 20);
+          const angleDeg = 150 + peakPct * 240;
+          const rad = (angleDeg * Math.PI) / 180;
+          const cx = 130 + 96 * Math.cos(rad);
+          const cy = 125 + 96 * Math.sin(rad);
+          elPeakDot.setAttribute('cx', cx.toFixed(1));
+          elPeakDot.setAttribute('cy', cy.toFixed(1));
+          elPeakDot.classList.remove('opacity-0');
+        }
+
+        const info = getLevelInfo(db);
+        elDbEquiv.textContent = info.desc;
+        elBadge.textContent = info.badge;
+        elBadge.className = `text-xs font-semibold px-2.5 py-1 rounded-full border ${
+          db < 55 ? 'bg-emerald-500/15 text-emerald-400 border-emerald-500/30' :
+          db < 70 ? 'bg-amber-500/15 text-amber-400 border-amber-500/30' :
+          db < 85 ? 'bg-orange-500/15 text-orange-400 border-orange-500/30' :
+          'bg-rose-500/15 text-rose-400 border-rose-500/30'
+        }`;
+
+        // Alert check
+        if (state.isRunning && db >= state.alertThreshold) {
+          elAlertBanner.classList.remove('hidden');
+        } else {
+          elAlertBanner.classList.add('hidden');
+        }
+
+        renderReferenceScale(db);
+      }
+
+      function updateStatsUI() {
+        elStatMin.textContent = state.minDb !== null ? state.minDb.toFixed(1) : '--';
+        elStatMax.textContent = state.maxDb !== null ? state.maxDb.toFixed(1) : '--';
+        elStatAvg.textContent = state.sampleCount > 0 ? (state.sumDb / state.sampleCount).toFixed(1) : '--';
+        elStatTime.textContent = formatTime(state.elapsedSeconds);
+      }
+
+      function resizeCanvas(canvas) {
+        const rect = canvas.parentElement.getBoundingClientRect();
+        const dpr = window.devicePixelRatio || 1;
+        if (rect.width > 0 && rect.height > 0) {
+          canvas.width = Math.floor(rect.width * dpr);
+          canvas.height = Math.floor(rect.height * dpr);
+        }
+      }
+
+      function drawTimeline() {
+        const canvas = elTimelineCanvas;
+        const ctx = canvas.getContext('2d');
+        if (!canvas.width || !canvas.height) return;
+
+        const w = canvas.width;
+        const h = canvas.height;
+        const dpr = window.devicePixelRatio || 1;
+        ctx.clearRect(0, 0, w, h);
+
+        // Horizontal grid lines (30, 60, 90, 120 dB)
+        const minDb = 20, maxDb = 120;
+        const toY = (val) => h - ((Math.max(minDb, Math.min(maxDb, val)) - minDb) / (maxDb - minDb)) * (h - 20 * dpr) - 10 * dpr;
+
+        ctx.strokeStyle = 'rgba(148, 163, 184, 0.12)';
+        ctx.lineWidth = 1 * dpr;
+        ctx.font = `${10 * dpr}px Inter, sans-serif`;
+        ctx.fillStyle = 'rgba(148, 163, 184, 0.6)';
+
+        [30, 60, 90].forEach(val => {
+          const y = toY(val);
+          ctx.beginPath();
+          ctx.moveTo(0, y);
+          ctx.lineTo(w, y);
+          ctx.stroke();
+          ctx.fillText(`${val}`, 6 * dpr, y - 3 * dpr);
+        });
+
+        // Alert threshold dashed line
+        const threshY = toY(state.alertThreshold);
+        ctx.save();
+        ctx.setLineDash([5 * dpr, 5 * dpr]);
+        ctx.strokeStyle = 'rgba(244, 63, 94, 0.65)';
+        ctx.lineWidth = 1.5 * dpr;
+        ctx.beginPath();
+        ctx.moveTo(0, threshY);
+        ctx.lineTo(w, threshY);
+        ctx.stroke();
+        ctx.restore();
+
+        // History line & gradient fill
+        const pts = state.history;
+        if (pts.length < 2) return;
+
+        const stepX = w / (pts.length - 1);
+        ctx.beginPath();
+        pts.forEach((val, i) => {
+          const x = i * stepX;
+          const y = toY(val);
+          if (i === 0) ctx.moveTo(x, y);
+          else ctx.lineTo(x, y);
+        });
+
+        ctx.strokeStyle = '#38bdf8';
+        ctx.lineWidth = 2.2 * dpr;
+        ctx.stroke();
+
+        // Fill under curve
+        ctx.lineTo(w, h);
+        ctx.lineTo(0, h);
+        ctx.closePath();
+        const grad = ctx.createLinearGradient(0, 0, 0, h);
+        grad.addColorStop(0, 'rgba(56, 189, 248, 0.28)');
+        grad.addColorStop(1, 'rgba(56, 189, 248, 0.0)');
+        ctx.fillStyle = grad;
+        ctx.fill();
+      }
+
+      function drawSpectrumOrWave(now) {
+        const canvas = elSpectrumCanvas;
+        const ctx = canvas.getContext('2d');
+        if (!canvas.width || !canvas.height) return;
+
+        const w = canvas.width;
+        const h = canvas.height;
+        const dpr = window.devicePixelRatio || 1;
+        ctx.clearRect(0, 0, w, h);
+
+        if (state.vizType === 'spectrum') {
+          const bars = 40;
+          const gap = 3 * dpr;
+          const barW = (w - gap * (bars + 1)) / bars;
+
+          for (let i = 0; i < bars; i++) {
+            let norm = 0.08;
+            if (state.isRunning) {
+              // Realistic simulated frequency roll-off
+              const base = Math.max(0.08, (state.smoothedDb - 20) / 100);
+              const wave = Math.sin(now * 0.006 + i * 0.45) * 0.18 + Math.cos(now * 0.011 - i * 0.25) * 0.12;
+              const rolloff = 1 - (i / bars) * 0.45;
+              norm = Math.max(0.05, Math.min(1, base * rolloff + wave * base));
+            }
+            const barH = Math.max(4 * dpr, norm * (h - 14 * dpr));
+            const x = gap + i * (barW + gap);
+            const y = h - barH - 6 * dpr;
+
+            ctx.fillStyle = norm > 0.78 ? '#f43f5e' : norm > 0.52 ? '#f59e0b' : '#10b981';
+            ctx.beginPath();
+            ctx.roundRect(x, y, Math.max(2, barW), barH, 3 * dpr);
+            ctx.fill();
+          }
+        } else {
+          // Waveform
+          ctx.beginPath();
+          ctx.strokeStyle = '#34d399';
+          ctx.lineWidth = 2 * dpr;
+          const midY = h / 2;
+          const points = 120;
+
+          for (let i = 0; i < points; i++) {
+            const x = (i / (points - 1)) * w;
+            let amp = 0;
+            if (state.isRunning) {
+              const scale = Math.max(0.05, (state.smoothedDb - 20) / 100);
+              amp = (Math.sin(now * 0.015 + i * 0.3) * 0.6 + Math.sin(now * 0.032 + i * 0.7) * 0.4) * (h * 0.38) * scale;
+            }
+            const y = midY + amp;
+            if (i === 0) ctx.moveTo(x, y);
+            else ctx.lineTo(x, y);
+          }
+          ctx.stroke();
+        }
+      }
+
+      function computeSimDb(now) {
+        const drift = Math.sin(now * 0.0022) * 2.4 + Math.cos(now * 0.0053) * 1.6;
+        const jitter = (Math.random() - 0.5) * 2.8;
+        const raw = state.simTargetDb + drift + jitter + state.calibrationOffset;
+        return Math.max(22, Math.min(125, raw));
+      }
+
+      function loop(now) {
+        if (!state.isRunning) return;
+
+        const targetDb = computeSimDb(now);
+        const alpha = state.responseSpeed === 'fast' ? 0.28 : 0.08;
+        state.smoothedDb = state.smoothedDb * (1 - alpha) + targetDb * alpha;
+        state.currentDb = state.smoothedDb;
+
+        // Stats
+        if (state.minDb === null || state.currentDb < state.minDb) state.minDb = state.currentDb;
+        if (state.maxDb === null || state.currentDb > state.maxDb) state.maxDb = state.currentDb;
+        if (state.currentDb > state.peakDb || now - state.peakTimestamp > 2500) {
+          state.peakDb = state.currentDb;
+          state.peakTimestamp = now;
+        }
+        state.sumDb += state.currentDb;
+        state.sampleCount += 1;
+
+        // Push history ~4 times/sec
+        if (now - state.lastHistoryPush > 250) {
+          state.history.push(state.currentDb);
+          if (state.history.length > 120) state.history.shift();
+          state.lastHistoryPush = now;
+        }
+
+        updateGaugeUI(state.currentDb);
+        updateStatsUI();
+        drawTimeline();
+        drawSpectrumOrWave(now);
+
+        state.rafId = requestAnimationFrame(loop);
+      }
+
+      function startMeasurement() {
+        if (!state.isRunning) {
+          state.isRunning = true;
+          if (state.timerId) clearInterval(state.timerId);
+          state.timerId = setInterval(() => {
+            state.elapsedSeconds += 1;
+            updateStatsUI();
+          }, 1000);
+
+          if (state.rafId) cancelAnimationFrame(state.rafId);
+          state.rafId = requestAnimationFrame(loop);
+        }
+
+        elLiveDot.className = 'w-2.5 h-2.5 rounded-full bg-emerald-400 animate-pulse';
+        elLiveLabel.textContent = '시뮬레이션 측정 중';
+      }
+
+      function resetStats() {
+        state.minDb = null;
+        state.maxDb = null;
+        state.peakDb = 0;
+        state.sumDb = 0;
+        state.sampleCount = 0;
+        state.elapsedSeconds = 0;
+        state.history = Array(120).fill(state.currentDb);
+        elPeakDot.classList.add('opacity-0');
+        updateStatsUI();
+        drawTimeline();
+        showToast('측정 통계가 초기화되었습니다.');
+      }
+
+      function renderSnapshots() {
+        if (state.snapshots.length === 0) {
+          elSnapshotList.innerHTML = '<div class="text-xs text-slate-500 py-4 text-center">저장된 스냅샷이 없습니다. 측정을 시작한 뒤 현재 값을 저장해 보세요.</div>';
+          return;
+        }
+        elSnapshotList.innerHTML = state.snapshots.map(item => `
+          <div class="flex items-center justify-between gap-3 bg-slate-950/70 border border-slate-800/80 rounded-xl px-3.5 py-2.5">
+            <div class="flex items-center gap-3 min-w-0">
+              <span class="text-sm font-bold tabular-nums ${item.colorClass}">${item.db.toFixed(1)} dB</span>
+              <div class="min-w-0">
+                <div class="text-xs sm:text-sm text-slate-200 font-medium truncate">${item.note}</div>
+                <div class="text-[11px] text-slate-500">${item.time} · ${item.badge}</div>
+              </div>
+            </div>
+            <button type="button" data-del-id="${item.id}" class="text-slate-500 hover:text-rose-400 text-xs px-2 py-1 rounded-lg transition-colors shrink-0">삭제</button>
+          </div>
+        `).join('');
+      }
+
+      // Event Listeners
+      elBtnReset.addEventListener('click', resetStats);
+
+      document.querySelectorAll('.sim-preset-btn').forEach(btn => {
+        btn.addEventListener('click', () => {
+          const val = Number(btn.getAttribute('data-sim-db'));
+          state.simTargetDb = val;
+          elSimTargetLabel.textContent = `${val} dB 목표`;
+          document.querySelectorAll('.sim-preset-btn').forEach(b => {
+            b.className = 'sim-preset-btn px-2 py-1.5 rounded-lg text-xs font-medium bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700 transition-colors';
+          });
+          btn.className = 'sim-preset-btn px-2 py-1.5 rounded-lg text-xs font-medium bg-sky-500/20 text-sky-300 border border-sky-500/40 transition-colors';
+          if (!state.isRunning) startMeasurement();
+        });
+      });
+
+      elInputCal.addEventListener('input', (e) => {
+        state.calibrationOffset = Number(e.target.value);
+        elCalVal.textContent = `${state.calibrationOffset > 0 ? '+' : ''}${state.calibrationOffset} dB`;
+      });
+
+      elInputThresh.addEventListener('input', (e) => {
+        state.alertThreshold = Number(e.target.value);
+        elThreshVal.textContent = `${state.alertThreshold} dB`;
+        elAlertThreshText.textContent = state.alertThreshold;
+        elChartThreshLabel.textContent = `${state.alertThreshold} dB`;
+        drawTimeline();
+      });
+
+      elBtnRespFast.addEventListener('click', () => {
+        state.responseSpeed = 'fast';
+        elBtnRespFast.className = 'py-1 rounded-lg text-xs font-medium bg-sky-500/20 text-sky-300 border border-sky-500/30';
+        elBtnRespSlow.className = 'py-1 rounded-lg text-xs font-medium text-slate-400 hover:text-white';
+      });
+
+      elBtnRespSlow.addEventListener('click', () => {
+        state.responseSpeed = 'slow';
+        elBtnRespSlow.className = 'py-1 rounded-lg text-xs font-medium bg-sky-500/20 text-sky-300 border border-sky-500/30';
+        elBtnRespFast.className = 'py-1 rounded-lg text-xs font-medium text-slate-400 hover:text-white';
+      });
+
+      elBtnVizSpec.addEventListener('click', () => {
+        state.vizType = 'spectrum';
+        elBtnVizSpec.className = 'px-2.5 py-1 rounded-md font-medium bg-slate-800 text-white transition-colors';
+        elBtnVizWave.className = 'px-2.5 py-1 rounded-md font-medium text-slate-400 hover:text-white transition-colors';
+        drawSpectrumOrWave(performance.now());
+      });
+
+      elBtnVizWave.addEventListener('click', () => {
+        state.vizType = 'wave';
+        elBtnVizWave.className = 'px-2.5 py-1 rounded-md font-medium bg-slate-800 text-white transition-colors';
+        elBtnVizSpec.className = 'px-2.5 py-1 rounded-md font-medium text-slate-400 hover:text-white transition-colors';
+        drawSpectrumOrWave(performance.now());
+      });
+
+      elSnapshotForm.addEventListener('submit', (e) => {
+        e.preventDefault();
+        const note = elSnapshotNote.value.trim() || '측정 스냅샷';
+        const info = getLevelInfo(state.currentDb);
+        const nowStr = new Date().toLocaleTimeString('ko-KR', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+        state.snapshots.unshift({
+          id: Date.now(),
+          db: state.currentDb,
+          note,
+          time: nowStr,
+          badge: info.badge,
+          colorClass: info.color
+        });
+        elSnapshotNote.value = '';
+        renderSnapshots();
+        showToast('현재 소음 수치가 기록되었습니다.');
+      });
+
+      elSnapshotList.addEventListener('click', (e) => {
+        const delBtn = e.target.closest('[data-del-id]');
+        if (!delBtn) return;
+        const id = Number(delBtn.getAttribute('data-del-id'));
+        state.snapshots = state.snapshots.filter(s => s.id !== id);
+        renderSnapshots();
+      });
+
+      elBtnClearLogs.addEventListener('click', () => {
+        state.snapshots = [];
+        renderSnapshots();
+      });
+
+      window.addEventListener('resize', () => {
+        resizeCanvas(elTimelineCanvas);
+        resizeCanvas(elSpectrumCanvas);
+        drawTimeline();
+        drawSpectrumOrWave(performance.now());
+      });
+
+      // Register Service Worker for standalone PWA install
+      if ('serviceWorker' in navigator) {
+        navigator.serviceWorker.register('./sw.js').catch(() => {});
+      }
+
+      // Initial Setup & Auto-Start
+      resizeCanvas(elTimelineCanvas);
+      resizeCanvas(elSpectrumCanvas);
+      updateGaugeUI(state.currentDb);
+      updateStatsUI();
+      drawTimeline();
+      drawSpectrumOrWave(performance.now());
+      startMeasurement();
+    });
+  </script>
+</body>
+</html>
