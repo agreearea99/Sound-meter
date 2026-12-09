@@ -79,10 +79,10 @@
         </div>
       </div>
 
-      <!-- Mode Badge (Simulation Only) -->
-      <div class="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-sky-500/15 border border-sky-500/30 text-sky-300 text-xs sm:text-sm font-medium">
-        <i data-lucide="sliders" class="w-4 h-4"></i>
-        <span>시뮬레이션</span>
+      <!-- Mode Badge (Live Microphone) -->
+      <div id="mode-badge" class="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-500/15 border border-emerald-500/30 text-emerald-300 text-xs sm:text-sm font-medium">
+        <i data-lucide="mic" class="w-4 h-4"></i>
+        <span id="mode-badge-text">실시간 마이크</span>
       </div>
     </header>
 
@@ -161,18 +161,10 @@
           </button>
         </div>
 
-        <!-- Simulation Presets -->
-        <div id="sim-controls" class="pt-3 border-t border-slate-800/80 space-y-2.5">
-          <div class="flex items-center justify-between text-xs">
-            <span class="text-slate-400 font-medium">시뮬레이션 환경 프리셋</span>
-            <span id="sim-target-label" class="text-sky-400 font-semibold tabular-nums">58 dB 목표</span>
-          </div>
-          <div class="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
-            <button type="button" data-sim-db="35" class="sim-preset-btn px-2 py-1.5 rounded-lg text-xs font-medium bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700 transition-colors">도서관 35</button>
-            <button type="button" data-sim-db="58" class="sim-preset-btn px-2 py-1.5 rounded-lg text-xs font-medium bg-sky-500/20 text-sky-300 border border-sky-500/40 transition-colors">대화 58</button>
-            <button type="button" data-sim-db="78" class="sim-preset-btn px-2 py-1.5 rounded-lg text-xs font-medium bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700 transition-colors">도로 78</button>
-            <button type="button" data-sim-db="96" class="sim-preset-btn px-2 py-1.5 rounded-lg text-xs font-medium bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700 transition-colors">공사장 96</button>
-          </div>
+        <!-- Mic Fallback Notice (shown only if mic unavailable/denied) -->
+        <div id="mic-fallback-box" class="hidden pt-3 border-t border-slate-800/80 flex items-center justify-between gap-2 text-xs">
+          <span class="text-amber-300">마이크 연결이 차단되어 있습니다. 브라우저 권한을 허용해 주세요.</span>
+          <button id="btn-retry-mic" type="button" class="px-2.5 py-1.5 rounded-lg bg-sky-500 hover:bg-sky-400 text-slate-950 font-semibold shrink-0 transition-colors">다시 연결</button>
         </div>
 
         <!-- Min / Avg / Max / Time Stats -->
@@ -302,14 +294,15 @@
 
       // State
       const state = {
+        mode: 'mic', // 'mic' | 'sim-fallback'
         isRunning: false,
         vizType: 'spectrum', // 'spectrum' | 'wave'
         responseSpeed: 'fast', // 'fast' | 'slow'
         calibrationOffset: 0,
         alertThreshold: 80,
-        simTargetDb: 58,
-        currentDb: 58.0,
-        smoothedDb: 58.0,
+        simTargetDb: 50,
+        currentDb: 40.0,
+        smoothedDb: 40.0,
         minDb: null,
         maxDb: null,
         peakDb: 0,
@@ -317,8 +310,14 @@
         sumDb: 0,
         sampleCount: 0,
         elapsedSeconds: 0,
-        history: Array(120).fill(58.0),
+        history: Array(120).fill(40.0),
         snapshots: [],
+        audioCtx: null,
+        analyser: null,
+        micStream: null,
+        timeData: null,
+        floatTimeData: null,
+        freqData: null,
         rafId: null,
         timerId: null,
         lastHistoryPush: 0
@@ -343,7 +342,10 @@
       const elLiveLabel = document.getElementById('live-status-label');
 
       const elBtnReset = document.getElementById('btn-reset');
-      const elSimTargetLabel = document.getElementById('sim-target-label');
+      const elModeBadge = document.getElementById('mode-badge');
+      const elModeBadgeText = document.getElementById('mode-badge-text');
+      const elMicFallbackBox = document.getElementById('mic-fallback-box');
+      const elBtnRetryMic = document.getElementById('btn-retry-mic');
       const elAlertBanner = document.getElementById('alert-banner');
       const elAlertThreshText = document.getElementById('alert-threshold-text');
       const elChartThreshLabel = document.getElementById('chart-threshold-label');
@@ -569,8 +571,10 @@
 
           for (let i = 0; i < bars; i++) {
             let norm = 0.08;
-            if (state.isRunning) {
-              // Realistic simulated frequency roll-off
+            if (state.isRunning && state.mode === 'mic' && state.analyser && state.freqData) {
+              const idx = Math.min(state.freqData.length - 1, Math.floor((i / bars) * (state.freqData.length * 0.6)));
+              norm = state.freqData[idx] / 255;
+            } else if (state.isRunning) {
               const base = Math.max(0.08, (state.smoothedDb - 20) / 100);
               const wave = Math.sin(now * 0.006 + i * 0.45) * 0.18 + Math.cos(now * 0.011 - i * 0.25) * 0.12;
               const rolloff = 1 - (i / bars) * 0.45;
@@ -596,7 +600,10 @@
           for (let i = 0; i < points; i++) {
             const x = (i / (points - 1)) * w;
             let amp = 0;
-            if (state.isRunning) {
+            if (state.isRunning && state.mode === 'mic' && state.analyser && state.timeData) {
+              const idx = Math.floor((i / points) * state.timeData.length);
+              amp = ((state.timeData[idx] - 128) / 128) * (h * 0.45);
+            } else if (state.isRunning) {
               const scale = Math.max(0.05, (state.smoothedDb - 20) / 100);
               amp = (Math.sin(now * 0.015 + i * 0.3) * 0.6 + Math.sin(now * 0.032 + i * 0.7) * 0.4) * (h * 0.38) * scale;
             }
@@ -606,6 +613,33 @@
           }
           ctx.stroke();
         }
+      }
+
+      function computeMicDb() {
+        if (!state.analyser) return state.smoothedDb;
+        if (state.timeData) state.analyser.getByteTimeDomainData(state.timeData);
+        if (state.freqData) state.analyser.getByteFrequencyData(state.freqData);
+
+        let rms = 0;
+        if (state.floatTimeData && state.analyser.getFloatTimeDomainData) {
+          state.analyser.getFloatTimeDomainData(state.floatTimeData);
+          let sumSq = 0;
+          for (let i = 0; i < state.floatTimeData.length; i++) {
+            const sample = state.floatTimeData[i];
+            sumSq += sample * sample;
+          }
+          rms = Math.sqrt(sumSq / state.floatTimeData.length);
+        } else if (state.timeData) {
+          let sumSq = 0;
+          for (let i = 0; i < state.timeData.length; i++) {
+            const sample = (state.timeData[i] - 128) / 128;
+            sumSq += sample * sample;
+          }
+          rms = Math.sqrt(sumSq / state.timeData.length);
+        }
+        const safeRms = Math.max(rms, 1e-5);
+        const rawDb = 20 * Math.log10(safeRms) + 98 + state.calibrationOffset;
+        return Math.max(22, Math.min(125, rawDb));
       }
 
       function computeSimDb(now) {
@@ -618,7 +652,13 @@
       function loop(now) {
         if (!state.isRunning) return;
 
-        const targetDb = computeSimDb(now);
+        if (state.mode === 'mic' && state.audioCtx && state.audioCtx.state === 'suspended') {
+          elLiveLabel.textContent = '화면을 한 번 터치하면 측정이 시작됩니다';
+        } else if (state.mode === 'mic') {
+          elLiveLabel.textContent = '실시간 마이크 측정 중';
+        }
+
+        const targetDb = state.mode === 'mic' ? computeMicDb() : computeSimDb(now);
         const alpha = state.responseSpeed === 'fast' ? 0.28 : 0.08;
         state.smoothedDb = state.smoothedDb * (1 - alpha) + targetDb * alpha;
         state.currentDb = state.smoothedDb;
@@ -648,7 +688,51 @@
         state.rafId = requestAnimationFrame(loop);
       }
 
-      function startMeasurement() {
+      async function initMicrophone() {
+        const hasActiveTrack = state.micStream && state.micStream.getAudioTracks().some(t => t.readyState === 'live');
+        if (hasActiveTrack && state.analyser) {
+          if (state.audioCtx && state.audioCtx.state === 'suspended') {
+            state.audioCtx.resume().catch(() => {});
+          }
+          return true;
+        }
+
+        try {
+          if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+            throw new Error('마이크 API 미지원');
+          }
+          const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+          state.micStream = stream;
+          const AudioCtx = window.AudioContext || window.webkitAudioContext;
+          state.audioCtx = new AudioCtx();
+          if (state.audioCtx.state === 'suspended') {
+            state.audioCtx.resume().catch(() => {});
+          }
+          const source = state.audioCtx.createMediaStreamSource(stream);
+          state.analyser = state.audioCtx.createAnalyser();
+          state.analyser.fftSize = 2048;
+          source.connect(state.analyser);
+          state.timeData = new Uint8Array(state.analyser.fftSize);
+          state.floatTimeData = new Float32Array(state.analyser.fftSize);
+          state.freqData = new Uint8Array(state.analyser.frequencyBinCount);
+          elMicFallbackBox.classList.add('hidden');
+          elModeBadge.className = 'flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-500/15 border border-emerald-500/30 text-emerald-300 text-xs sm:text-sm font-medium';
+          elModeBadgeText.textContent = '실시간 마이크';
+          return true;
+        } catch (err) {
+          elMicFallbackBox.classList.remove('hidden');
+          elModeBadge.className = 'flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-amber-500/15 border border-amber-500/30 text-amber-300 text-xs sm:text-sm font-medium';
+          elModeBadgeText.textContent = '대기 (시뮬레이션)';
+          showToast('마이크 권한을 허용하면 실제 소음이 측정됩니다.', 'warn');
+          return false;
+        }
+      }
+
+      async function startMeasurement() {
+        elLiveLabel.textContent = '마이크 연결 중...';
+        const micOk = await initMicrophone();
+        state.mode = micOk ? 'mic' : 'sim-fallback';
+
         if (!state.isRunning) {
           state.isRunning = true;
           if (state.timerId) clearInterval(state.timerId);
@@ -661,8 +745,10 @@
           state.rafId = requestAnimationFrame(loop);
         }
 
-        elLiveDot.className = 'w-2.5 h-2.5 rounded-full bg-emerald-400 animate-pulse';
-        elLiveLabel.textContent = '시뮬레이션 측정 중';
+        elLiveDot.className = micOk
+          ? 'w-2.5 h-2.5 rounded-full bg-emerald-400 animate-pulse'
+          : 'w-2.5 h-2.5 rounded-full bg-amber-400 animate-pulse';
+        elLiveLabel.textContent = micOk ? '실시간 마이크 측정 중' : '마이크 미연결 (임시 시뮬레이션)';
       }
 
       function resetStats() {
@@ -699,20 +785,26 @@
       }
 
       // Event Listeners
-      elBtnReset.addEventListener('click', resetStats);
-
-      document.querySelectorAll('.sim-preset-btn').forEach(btn => {
-        btn.addEventListener('click', () => {
-          const val = Number(btn.getAttribute('data-sim-db'));
-          state.simTargetDb = val;
-          elSimTargetLabel.textContent = `${val} dB 목표`;
-          document.querySelectorAll('.sim-preset-btn').forEach(b => {
-            b.className = 'sim-preset-btn px-2 py-1.5 rounded-lg text-xs font-medium bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700 transition-colors';
-          });
-          btn.className = 'sim-preset-btn px-2 py-1.5 rounded-lg text-xs font-medium bg-sky-500/20 text-sky-300 border border-sky-500/40 transition-colors';
-          if (!state.isRunning) startMeasurement();
-        });
+      function unlockAudio() {
+        if (state.audioCtx && state.audioCtx.state === 'suspended') {
+          state.audioCtx.resume().catch(() => {});
+        }
+      }
+      ['pointerdown', 'touchstart', 'click', 'keydown'].forEach(evt => {
+        document.addEventListener(evt, unlockAudio, { passive: true });
       });
+
+      elBtnRetryMic.addEventListener('click', async () => {
+        const micOk = await initMicrophone();
+        if (micOk) {
+          state.mode = 'mic';
+          elLiveDot.className = 'w-2.5 h-2.5 rounded-full bg-emerald-400 animate-pulse';
+          elLiveLabel.textContent = '실시간 마이크 측정 중';
+          showToast('실시간 마이크가 연결되었습니다.', 'info');
+        }
+      });
+
+      elBtnReset.addEventListener('click', resetStats);
 
       elInputCal.addEventListener('input', (e) => {
         state.calibrationOffset = Number(e.target.value);
